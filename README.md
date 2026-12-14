@@ -189,6 +189,58 @@ backend/.venv/bin/python -m pytest backend prediction
 | **Alexia** | Map and navigation |
 | **Maria** | Phone interface, Romanian and English |
 
+## My part
+
+I was responsible for the prediction (Person 2 in the team): everything that turns the crowd history into "how full will this zone be in 15, 30 and 60 minutes", plus the evacuation plan and the effect of rain.
+
+### Crowd prediction ([`prediction/`](prediction/))
+
+- **`predict(zone_id, history, minutes_ahead)`**: a plain Python function that the FastAPI server imports directly. It returns the expected number of people in a zone 15, 30 or 60 minutes ahead. No separate service, no network.
+- **Features** ([`features.py`](prediction/features.py)):
+  - the typical day of each zone at each time, with festival evenings and normal evenings kept apart;
+  - the counts and the trend of the last hour;
+  - the line-up ([`lineup.csv`](prediction/lineup.csv)): who is on stage, when, and how popular they are, so the model knows a headliner is about to start before the crowd arrives.
+- **Model** ([`train.py`](prediction/train.py)): one gradient boosting model per horizon (scikit-learn). I chose it because it is fast enough to run for all 17 zones every refresh and can be explained feature by feature.
+- **Honest evaluation** ([`metrics.json`](prediction/metrics.json), [`eval_chart.png`](prediction/eval_chart.png)):
+  - tested on festival days the model never saw in training;
+  - compared against two baselines, "nothing changes" and "a typical day";
+  - checked again on a second simulated season with a different seed;
+  - the results are in the [How good is the prediction?](#how-good-is-the-prediction) table.
+- **`explain()`**: says why a value was predicted (the act on stage, the trend, how different tonight is from a typical evening). The decision engine uses it to name the likely cause.
+- **Safe fallback**: if the model file cannot be loaded, the server switches to the typical-day profile, so the demo never breaks.
+
+### Evacuation plan ([`prediction/evacuation.py`](prediction/evacuation.py))
+
+- Given an incident zone, it tells each zone which gate to use, which way to walk and how long it takes until everyone is out:
+  - routes come from Dijkstra over the park graph and **never pass through the incident zone**; people inside it can still leave;
+  - walking is slower through crowded zones;
+  - the biggest crowds are assigned first, to the gate where they get out fastest, so one gate is not overloaded while the other stays empty;
+  - total time = walking time + waiting time at the gate (estimated flow per metre of gate width; the assumptions sit at the top of the file).
+- It works on the predictions too: "how long would an evacuation take if the incident happened in 30 minutes?"
+- Example from the data: during a headliner, with about 34,000 people in the park, everyone is out in about 15 minutes. If one gate is blocked, it takes about 29.
+
+### Rain ([`prediction/weather.py`](prediction/weather.py))
+
+- The effect of rain on each zone is **measured from the data**, not guessed: open-air zones drop to about a quarter of their usual crowd, while Food Court and Beer Garden fill up.
+- When a rain window is known, the prediction is corrected for it, and the server raises a "this zone will fill up because of the rain" alert.
+- On an unseen season, predicting into a storm with the rain layer cut the error by 27% to 58%, depending on the horizon. After the rain stops, the plain model is used, because it already returns to normal on its own.
+
+### Decision engine ([`backend/command.py`](backend/command.py))
+
+- I moved the Command Center from "send people elsewhere" to **"anticipate and prepare"**. For every zone that fills up, the engine computes:
+  - its pace (people per minute);
+  - when it passes 80% and 100%;
+  - how much extra crew it needs;
+  - at which accesses that crew should stand.
+- The formulas are shown in the app, next to each recommendation.
+
+### Tests
+
+Pytest tests for the prediction, the evacuation and the rain, for example:
+- no evacuation route ever crosses the incident zone;
+- the gates stay balanced;
+- rain moves people towards covered zones.
+
 We used Claude Code as an AI assistant during the build.
 
 The official map and the NIBIRU name belong to their owners.
